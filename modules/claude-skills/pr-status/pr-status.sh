@@ -23,19 +23,20 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repos_file="${PR_STATUS_REPOS:-$HOME/.config/pr-status/repos}"
 post=1
 
-render() { # markdown ленты → колонки для терминала (python: awk считает байты, кириллица ломает ширину)
-  python3 -c '
-import sys
-for line in sys.stdin.read().splitlines():
-    if line.startswith("_Обновлено"): print("  " + line.strip("_"))
-    elif line.startswith("| | **"): print("  " + line.split(" | ")[1].strip("*"))
-    elif line.startswith("| ") and not line.startswith("| |") and not line.startswith("|---"):
-        f = [x.strip() for x in line.strip("|").split(" | ")]
-        if len(f) < 4 or f[1] == "Этап": continue
-        icon, stage, what, when = f[0], f[1].strip("*"), f[2], f[3].rstrip("|").strip()
-        print(f"    {icon} {stage:<20} {what}" + (f"  · {when}" if when else ""))
-    elif line.startswith("**Дальше"): print("  → " + line.replace("**", ""))
-'
+render() {
+  # jq считает кодовые точки Unicode, в том числе для кириллицы.
+  jq -Rr '
+    def trim: gsub("^\\s+|\\s+$";"");
+    def plain: gsub("^\\*+|\\*+$";"");
+    if startswith("_Обновлено") then "  " + gsub("^_+|_+$";"")
+    elif startswith("| | **") then "  " + (split(" | ")[1] | plain)
+    elif startswith("| ") and (startswith("| |") | not) then
+      gsub("^\\|+|\\|+$";"") | split(" | ") | map(trim) |
+      select(length>=4 and .[1]!="Этап") | (.[1]|plain) as $stage |
+      "    " + .[0] + " " + $stage + ("                    "[0:([0,20-($stage|length)]|max)]) +
+      " " + .[2] + (if .[3]=="" then "" else "  · " + .[3] end)
+    elif startswith("**Дальше") then "  → " + gsub("\\*\\*";"")
+    else empty end'
 }
 
 one() { # repo pr
@@ -112,25 +113,51 @@ case "${1:-}" in
     # ленту PR текущей ветки и отдаёт её ассистенту, чтобы тот показал её
     # владельцу. Любая ошибка молча выходит: хук не должен ломать работу.
     input="$(cat)"
-    cmd="$(jq -r '.tool_input.command // ""' <<<"$input" 2>/dev/null || true)"
-    grep -qE '(^|[;&| ])(gh pr (create|merge|ready)|git( +-C +[^ ;&|]+)? push)( |$)' <<<"$cmd" || exit 0
-    cwd="$(jq -r '.cwd // ""' <<<"$input")"; [ -d "$cwd" ] && cd "$cwd"
-    # .cwd это каталог сессии, а команда часто сама уходит в репозиторий:
-    # `cd ~/git/x && git push` или `git -C ~/git/x push`. Без этого хук молча
-    # выходил вне git (замер 18.10: ни одного срабатывания за две сессии).
-    # ponytail: берётся последний cd/git -C в строке, подоболочки и переменные
-    # в пути не разбираются; понадобится - разбирать команду настоящим парсером.
-    dir="$(grep -oE '(^|[;&|] *)cd +[^ ;&|]+' <<<"$cmd" | tail -1 | sed -E 's/^.*cd +//' || true)"
-    gdir="$(grep -oE 'git +-C +[^ ;&|]+' <<<"$cmd" | tail -1 | sed -E 's/^git +-C +//' || true)"
-    [ -n "$gdir" ] && dir="$gdir"
-    dir="${dir%\"}"; dir="${dir#\"}"; dir="${dir%\'}"; dir="${dir#\'}"; dir="${dir/#\~/$HOME}"
-    [ -n "$dir" ] && [ -d "$dir" ] && cd "$dir"
+    # PostToolUse: принимаем только завершённый вызов с подтверждённым успехом.
+    jq -e '
+      (.tool_response // {}) as $r |
+      if ($r | type) == "object" then
+        ($r.interrupted != true and $r.error == null and $r.is_error != true and
+          (if ($r | has("exit_code")) then $r.exit_code == 0
+           elif ($r | has("exitCode")) then $r.exitCode == 0
+           else .hook_event_name == "PostToolUse" and $r.interrupted == false and
+                ($r.stdout | type) == "string" and $r.stderr == "" end))
+      elif ($r | type) == "string" then ($r | test("^Exit code: 0(\\n|$)"))
+      else false end' <<<"$input" >/dev/null || exit 0
+    cmd="$(jq -er '.tool_input.command // .tool_input.cmd // empty' <<<"$input")" || exit 0
+    cwd="$(jq -er '.cwd // empty' <<<"$input")" || exit 0
+    cd -- "$cwd" || exit 0
+    # ponytail: одна команда с необязательным cd или git -C. Для сложных
+    # сценариев нужен структурированный результат операции от клиента.
+    cd_pattern='^cd +([^ ;&|]+) +&& +(.+)$'
+    if [[ $cmd =~ $cd_pattern ]]; then
+      dir=${BASH_REMATCH[1]}
+      cmd=${BASH_REMATCH[2]}
+      cd -- "${dir/#\~/$HOME}" || exit 0
+    fi
+    case "$cmd" in
+      *$'\n'*|*'&'*|*'|'*|*';'*|*'$'*|*'`'*|*'\'*|*'--dry-run'*|*'--help'*|*'--web'*) exit 0 ;;
+    esac
+    push_pattern='^git +(-C +([^ ]+) +)?push( |$)'
+    pr_pattern='^gh +pr +(create|ready|merge)( |$)'
+    if [[ $cmd =~ $push_pattern ]]; then
+      dir=${BASH_REMATCH[2]:-}
+      if [[ -n $dir ]]; then cd -- "${dir/#\~/$HOME}" || exit 0; fi
+      flags=${cmd//\"/}
+      flags=${flags//\'/}
+      [[ $flags =~ (^|[[:space:]])-[a-zA-Z]*[nh] || $flags == *--dry-run* ]] && exit 0
+      event="git push"
+    elif [[ $cmd =~ $pr_pattern ]]; then
+      event="gh pr ${BASH_REMATCH[1]}"
+    else
+      exit 0
+    fi
     repo="$(current_repo)" || exit 0; [ -n "$repo" ] || exit 0
-    if grep -qE 'git( +-C +[^ ;&|]+)? push' <<<"$cmd" && ! grep -q -- '--no-verify' <<<"$cmd"; then ci_passed >/dev/null 2>&1 || true; fi
+    if [[ $event == "git push" && $cmd != *--no-verify* && $post == 1 ]]; then ci_passed >/dev/null 2>&1 || true; fi
     pr="$(gh pr view --json number --jq .number 2>/dev/null)" || exit 0
-    out="$(EVENT="хук: ${cmd%% *} ${cmd#* }" one "$repo" "$pr" 2>/dev/null)" || exit 0
+    out="$(EVENT="хук: $event" one "$repo" "$pr" 2>/dev/null)" || exit 0
     hint=""
-    grep -q 'gh pr create' <<<"$cmd" && hint=$'\n\nPR только что открыт: проведи /code-review по REVIEW.md репозитория (и /security-review для высокого риска), затем запиши итог: ~/.claude/pr-status/pr-status.sh review ok|issues "итог" --body-file <файл с находками>.'
+    [[ $event == "gh pr create" ]] && hint=$'\n\nPR только что открыт: проведи /code-review по REVIEW.md репозитория (и /security-review для высокого риска), затем запиши итог: ~/.claude/pr-status/pr-status.sh review ok|issues "итог" --body-file <файл с находками>.'
     jq -n --arg o "$out" --arg h "$hint" '{hookSpecificOutput: {hookEventName: "PostToolUse",
       additionalContext: ("Лента этапов PR обновлена (и в комментарии PR). Покажи её владельцу в блоке кода как есть:\n" + $o + $h)}}'
     ;;

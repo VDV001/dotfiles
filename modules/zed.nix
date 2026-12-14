@@ -42,6 +42,28 @@
             light = "Ayu Light";
             dark = "Catppuccin Mocha";
           };
+          # Match the DVK Dark Terminal.app profile in the integrated terminal.
+          theme_overrides."Catppuccin Mocha" = {
+            "terminal.background" = "#161618";
+            "terminal.ansi.background" = "#161618";
+            "terminal.foreground" = "#E6E6E6";
+            "terminal.ansi.black" = "#111113";
+            "terminal.ansi.bright_black" = "#9A9A9C";
+            "terminal.ansi.red" = "#D98A8A";
+            "terminal.ansi.bright_red" = "#E07070";
+            "terminal.ansi.green" = "#8FC79A";
+            "terminal.ansi.bright_green" = "#8FC79A";
+            "terminal.ansi.yellow" = "#C9A86A";
+            "terminal.ansi.bright_yellow" = "#E8B84A";
+            "terminal.ansi.blue" = "#5E8FD0";
+            "terminal.ansi.bright_blue" = "#8FB2E3";
+            "terminal.ansi.magenta" = "#E08A6B";
+            "terminal.ansi.bright_magenta" = "#E8925A";
+            "terminal.ansi.cyan" = "#5FB0D8";
+            "terminal.ansi.bright_cyan" = "#5FB0D8";
+            "terminal.ansi.white" = "#C4C4C6";
+            "terminal.ansi.bright_white" = "#E6E6E6";
+          };
           icon_theme = "Material Icon Theme";
           telemetry = {
             metrics = false;

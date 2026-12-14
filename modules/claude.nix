@@ -1,10 +1,16 @@
 {
   homeModule =
     { config, pkgs, lib, pkgs-master, ... }:
+    let
+      mcp = import ../scripts/mcp { inherit pkgs; };
+      claudeHook = pkgs.writeShellScript "dvk-claude-hook" ''
+        export PATH="${pkgs.lib.makeBinPath [ pkgs.jq ]}:$PATH"
+        exec /bin/bash ${../scripts/native/scripts/claude-hook.sh} "$@"
+      '';
+    in
     {
       # ── Secrets ────────────────────────────────────────────────
       sops.secrets.context7_api_key = { };
-      sops.secrets.magic_21st_api_key = { };
       sops.secrets.figma_api_key = { };
 
       # ── MCP servers with secrets → ~/.mcp.json (via sops) ─────
@@ -21,30 +27,13 @@
               };
             };
 
-            # UI component builder (21st.dev)
-            "21st-magic" = {
-              type = "stdio";
-              command = "npx";
-              args = [
-                "-y"
-                "@21st-dev/magic@latest"
-              ];
-              env = {
-                API_KEY = config.sops.placeholder.magic_21st_api_key;
-              };
-            };
-
             # Figma design context
             # Ключ передаётся через env, а не аргументом командной строки:
             # аргументы видны в `ps` любому процессу на машине.
             figma-context = {
               type = "stdio";
-              command = "npx";
-              args = [
-                "-y"
-                "figma-developer-mcp"
-                "--stdio"
-              ];
+              command = mcp.figma-context;
+              args = [ "--stdio" ];
               env = {
                 FIGMA_API_KEY = config.sops.placeholder.figma_api_key;
               };
@@ -122,7 +111,6 @@
 
           # Enable MCP servers from ~/.mcp.json
           enabledMcpjsonServers = [
-            "21st-magic"
             "context7"
             "figma-context"
           ];
@@ -136,7 +124,7 @@
                 hooks = [
                   {
                     type = "command";
-                    command = "python3 ~/.claude/hooks/session_start.py";
+                    command = "${claudeHook} start";
                   }
                 ];
               }
@@ -147,7 +135,7 @@
                 hooks = [
                   {
                     type = "command";
-                    command = "python3 ~/.claude/hooks/stop.py";
+                    command = "${claudeHook} stop";
                   }
                 ];
               }
@@ -159,7 +147,7 @@
                 hooks = [
                   {
                     type = "command";
-                    command = "python3 ~/.claude/hooks/ponytail_commit.py";
+                    command = "${claudeHook} commit";
                   }
                 ];
               }
@@ -370,21 +358,15 @@
 
           # Browser automation
           playwright = {
-            command = "npx";
-            args = [
-              "-y"
-              "@playwright/mcp@latest"
-            ];
+            command = mcp.playwright;
+            args = [ ];
             type = "stdio";
           };
 
           # Figma MCP Bridge
           figma-bridge = {
-            command = "npx";
-            args = [
-              "-y"
-              "@gethopp/figma-mcp-bridge"
-            ];
+            command = mcp.figma-bridge;
+            args = [ ];
             type = "stdio";
           };
         };
@@ -513,11 +495,7 @@
             local h_time=""
             if [[ -n "$h_reset" ]]; then
               local reset_epoch
-              if date -d "$h_reset" +%s &>/dev/null; then
-                reset_epoch=$(date -d "$h_reset" +%s 2>/dev/null)
-              elif python3 -c "pass" &>/dev/null; then
-                reset_epoch=$(python3 -c "from datetime import datetime; print(int(datetime.fromisoformat('$h_reset'.replace('Z','+00:00')).timestamp()))" 2>/dev/null)
-              fi
+              reset_epoch=$(${pkgs.coreutils}/bin/date -d "$h_reset" +%s 2>/dev/null || true)
               if [[ -n "$reset_epoch" ]]; then
                 local diff=$(( reset_epoch - now ))
                 if (( diff > 0 )); then
@@ -768,324 +746,6 @@
         TMUX_BRIDGE=auto
       '';
 
-      # SessionStart hook — loads context and checks project memory health
-      home.file.".claude/hooks/session_start.py" = {
-        executable = true;
-        text = ''
-          #!/usr/bin/env python3
-          """SessionStart hook — loads context and checks project memory health."""
-          import json
-          import sys
-          from pathlib import Path
-
-
-          def get_config_dir():
-              """Claude config dir: $CLAUDE_CONFIG_DIR if set, else ~/.claude.
-
-              Profiles (.claude-work / .claude-personal) switch this env var, and the
-              auto-memory lives inside the ACTIVE profile. Hardcoding ~/.claude made the
-              memory check look into an empty directory and report "MEMORY.md не найден"
-              every session while 100+ memory files sat in the other profile.
-              """
-              import os
-
-              configured = os.environ.get("CLAUDE_CONFIG_DIR")
-              if configured:
-                  return Path(configured)
-              return Path.home() / ".claude"
-
-
-          def get_auto_memory_dir():
-              """Get the auto-memory dir for current project (<config>/projects/<sanitized-cwd>/memory/)."""
-              cwd = Path.cwd()
-              sanitized = str(cwd).replace("/", "-")
-              return get_config_dir() / "projects" / sanitized / "memory"
-
-
-          def find_handoffs_dir():
-              """Search: project .claude/handoffs/ → ~/.claude/handoffs/."""
-              cwd = Path.cwd()
-              for parent in [cwd] + list(cwd.parents):
-                  candidate = parent / ".claude" / "handoffs"
-                  if candidate.exists():
-                      return candidate
-              home = Path.home() / ".claude" / "handoffs"
-              if home.exists():
-                  return home
-              return None
-
-
-          def find_chronicles():
-              """Search: project memory/chronicles.md → auto-memory chronicles.md."""
-              cwd = Path.cwd()
-              for parent in [cwd] + list(cwd.parents):
-                  candidate = parent / "memory" / "chronicles.md"
-                  if candidate.exists():
-                      return candidate
-              auto = get_auto_memory_dir() / "chronicles.md"
-              if auto.exists():
-                  return auto
-              return None
-
-
-          def find_memory_index():
-              """Search: project memory/MEMORY.md → auto-memory MEMORY.md."""
-              cwd = Path.cwd()
-              for parent in [cwd] + list(cwd.parents):
-                  candidate = parent / "memory" / "MEMORY.md"
-                  if candidate.exists():
-                      return candidate
-              auto = get_auto_memory_dir() / "MEMORY.md"
-              if auto.exists():
-                  return auto
-              return None
-
-
-          def find_project_claude_md():
-              """Find CLAUDE.md in project root."""
-              cwd = Path.cwd()
-              for parent in [cwd] + list(cwd.parents):
-                  candidate = parent / "CLAUDE.md"
-                  if candidate.exists() and parent != Path.home():
-                      return candidate
-              return None
-
-
-          def check_memory_health():
-              """Check what memory layers are missing for this project."""
-              missing = []
-              auto_memory = get_auto_memory_dir()
-
-              # Chronicles
-              if not find_chronicles():
-                  missing.append(
-                      "chronicles.md не найден. "
-                      "Создай журнал архитектурных решений:\n"
-                      f"  Путь: {auto_memory / 'chronicles.md'}\n"
-                      "  Формат: YYYY-MM-DD: [решение] — [почему именно так]"
-                  )
-
-              # MEMORY.md index
-              if not find_memory_index():
-                  missing.append(
-                      "MEMORY.md (индекс памяти) не найден. "
-                      "Начни вести память проекта:\n"
-                      f"  Путь: {auto_memory / 'MEMORY.md'}\n"
-                      "  Содержание: ссылки на memory-файлы (feedback, decisions, progress)"
-                  )
-
-              # Project CLAUDE.md
-              if not find_project_claude_md():
-                  missing.append(
-                      "CLAUDE.md проекта не найден. "
-                      "Создай файл с архитектурой, структурой и правилами проекта."
-                  )
-
-              return missing
-
-
-          # ── Collect context ──────────────────────────────────────────
-          messages = []
-
-          # 1. Latest handoff
-          #
-          # Сортировка по ВРЕМЕНИ ПРАВКИ, а не по имени. В один день handoff'ов
-          # бывает несколько, и алфавит тогда решает вместо хронологии: на
-          # 30.07.2026 имя давало релизный (15:44), а написан позже был другой
-          # (22:04). Это же правило стоит в build_session_start.py; до 08.08.2026
-          # они расходились — починку сделали в одном читателе из двух.
-          handoffs_dir = find_handoffs_dir()
-          if handoffs_dir:
-              handoffs = [h for h in handoffs_dir.glob("*.md") if h.name != "TEMPLATE.md"]
-              handoffs.sort(key=lambda h: h.stat().st_mtime)
-              if handoffs:
-                  latest = handoffs[-1]
-                  # Возраст называется вслух. Четырёхдневный handoff, поданный
-                  # как «последний», читается как свежий — а зона .claude/handoffs
-                  # пополняется руками владельца и умеет отставать молча.
-                  import time
-
-                  age_days = int((time.time() - latest.stat().st_mtime) // 86400)
-                  stale = f"  ⚠️ ему {age_days} дн." if age_days >= 2 else ""
-                  messages.append(f"Последний handoff: {latest.name}{stale}")
-                  messages.append(latest.read_text()[:800])
-
-          # 2. Last 5 chronicles
-          chronicles = find_chronicles()
-          if chronicles:
-              lines = [
-                  line
-                  for line in chronicles.read_text().splitlines()
-                  if line.strip()
-                  and not line.startswith("#")
-                  and not line.startswith("---")
-                  and not line.startswith("name:")
-                  and not line.startswith("description:")
-                  and not line.startswith("type:")
-              ]
-              if lines:
-                  messages.append("Последние решения из chronicles:")
-                  messages.append("\n".join(lines[-5:]))
-
-          # 3. Memory health check
-          missing = check_memory_health()
-          if missing:
-              messages.append("ПАМЯТЬ ПРОЕКТА — не хватает:")
-              for item in missing:
-                  messages.append(f"  - {item}")
-              messages.append(
-                  "Рекомендация: создай недостающие файлы в начале сессии, "
-                  "чтобы контекст не терялся между сессиями."
-              )
-
-          # ── Output ───────────────────────────────────────────────────
-          if messages:
-              print(json.dumps({
-                  "hookSpecificOutput": {
-                      "hookEventName": "SessionStart",
-                      "additionalContext": "\n\n".join(messages),
-                  }
-              }))
-
-          sys.exit(0)
-        '';
-      };
-
-      # Handoff reminder hook
-      home.file.".claude/hooks/stop.py" = {
-        executable = true;
-        text = ''
-          #!/usr/bin/env python3
-          import json
-          import sys
-          import os
-          from datetime import datetime
-          from pathlib import Path
-
-          def session_age_minutes():
-              # Check parent process start time via /proc or ps
-              try:
-                  ppid = os.getppid()
-                  # macOS: use ps to get elapsed time
-                  import subprocess
-                  result = subprocess.run(
-                      ["ps", "-o", "etime=", "-p", str(ppid)],
-                      capture_output=True, text=True, timeout=5
-                  )
-                  if result.returncode == 0:
-                      elapsed = result.stdout.strip()
-                      # Format: [[dd-]hh:]mm:ss
-                      parts = elapsed.replace("-", ":").split(":")
-                      parts = [int(p) for p in parts]
-                      if len(parts) == 2:
-                          return parts[0] + parts[1] / 60
-                      elif len(parts) == 3:
-                          return parts[0] * 60 + parts[1] + parts[2] / 60
-                      elif len(parts) == 4:
-                          return parts[0] * 24 * 60 + parts[1] * 60 + parts[2] + parts[3] / 60
-                  return 999
-              except Exception:
-                  return 999
-
-          def find_handoff_dirs():
-              # Куда смотреть в поисках сегодняшнего handoff. Их может быть два.
-              #
-              # В claude-cowork зона .claude/handoffs объявлена read-only для
-              # агента: туда переносит владелец руками, а драфт кладётся в
-              # outputs/. Пока хук знал только про первую, он требовал того, что
-              # агенту запрещено, — и срабатывал после каждой сессии, что бы тот
-              # ни сделал. Детектор, проверяющий недостижимое, не защищает.
-              #
-              # Первый каталог — куда писать по умолчанию, остальные — где
-              # драфт тоже засчитывается.
-              cwd = Path.cwd()
-              for parent in [cwd] + list(cwd.parents):
-                  candidate = parent / ".claude" / "handoffs"
-                  if candidate.exists():
-                      dirs = [candidate]
-                      drafts = parent / "outputs"
-                      if drafts.is_dir():
-                          dirs.append(drafts)
-                      return dirs
-              home_handoffs = Path.home() / ".claude" / "handoffs"
-              home_handoffs.mkdir(parents=True, exist_ok=True)
-              return [home_handoffs]
-
-          def fresh_handoff_exists(dirs):
-              today = datetime.now().strftime("%Y-%m-%d")
-              for d in dirs:
-                  if not d.exists():
-                      continue
-                  for f in d.iterdir():
-                      if f.name.startswith(today) and f.suffix == ".md":
-                          return True
-              return False
-
-          def main():
-              age = session_age_minutes()
-              if age < 15:
-                  sys.exit(0)
-              dirs = find_handoff_dirs()
-              if fresh_handoff_exists(dirs):
-                  sys.exit(0)
-              handoffs_dir = dirs[0]
-              also = ""
-              if len(dirs) > 1:
-                  also = f"Драфт в {dirs[1]}/ засчитывается — перенос руками.\n"
-              response = {
-                  "decision": "block",
-                  "reason": (
-                      f"Сессия {int(age)} мин — handoff не записан.\n"
-                      f"Запиши в {handoffs_dir}/YYYY-MM-DD_тема.md:\n"
-                      f"  ## Сделано\n  ## НЕ сработало\n  ## Следующий шаг\n"
-                      f"{also}"
-                      f"Используй шаблон: {handoffs_dir}/TEMPLATE.md"
-                  )
-              }
-              print(json.dumps(response))
-              sys.exit(0)
-
-          if __name__ == "__main__":
-              main()
-        '';
-      };
-
-      # Ponytail lens reminder — fires on every `git commit`, injects a one-line
-      # nudge to scan the staged diff for overengineering. Non-blocking.
-      home.file.".claude/hooks/ponytail_commit.py" = {
-        executable = true;
-        text = ''
-          #!/usr/bin/env python3
-          import json
-          import sys
-
-          try:
-              data = json.load(sys.stdin)
-          except Exception:
-              sys.exit(0)
-
-          cmd = (data.get("tool_input") or {}).get("command", "")
-          if "git commit" not in cmd:
-              sys.exit(0)
-
-          reminder = (
-              "Ponytail lens before this commit — scan the staged diff for "
-              "overengineering: anything to delete outright, replace with stdlib or a "
-              "native feature, inline to one line, or drop as YAGNI? Flag any "
-              "deliberate shortcut with a `ponytail:` comment (ceiling + upgrade path). "
-              "Do NOT trim: understanding, boundary validation, error handling, "
-              "security, tests."
-          )
-          print(json.dumps({
-              "hookSpecificOutput": {
-                  "hookEventName": "PreToolUse",
-                  "additionalContext": reminder,
-              }
-          }))
-          sys.exit(0)
-        '';
-      };
-
       # ── Skills ─────────────────────────────────────────────────
 
       # Finance Tracker skill
@@ -1196,8 +856,6 @@
           fi
 
           ln -sf "$HOME/.claude/CLAUDE.md" "$dir/CLAUDE.md"
-          ln -sf "$HOME/.claude/hooks/session_start.py" "$dir/hooks/session_start.py"
-          ln -sf "$HOME/.claude/hooks/stop.py" "$dir/hooks/stop.py"
           # Skills
           if [ -d "$HOME/.claude/skills" ]; then
             ln -sfn "$HOME/.claude/skills" "$dir/skills"

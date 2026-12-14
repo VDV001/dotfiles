@@ -10,6 +10,7 @@
 
   modules = with modules; [
     claude
+    codex
     sops
     bat
     direnv
@@ -23,6 +24,7 @@
     btop
     k8s
     kbengine
+    local-automations
     kitty
     lazydocker
     lazygit
@@ -53,6 +55,7 @@
       };
 
       environment.systemPackages = with pkgs; [
+        codex
         nh
         age
         aria2
@@ -135,6 +138,7 @@
           "anydesk"
           "amneziavpn"
           "claude"
+          "chatgpt"
           "figma"
           "firefox"
           "gpg-suite"

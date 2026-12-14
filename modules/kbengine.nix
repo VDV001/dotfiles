@@ -115,8 +115,7 @@
         }
 
         # kbdrill — тренажёр объяснения: случайная запись базы, 15 минут
-        # разбора, минута вслух. Сам скрипт живёт в базе, а не здесь: он читает
-        # каталог и пишет рядом с ним, в explanations/.
+        # разбора, минута вслух. Команда dvk-drill читает каталог и пишет в explanations/.
         #
         #   kbdrill            выпадает запись, дальше 15 минут
         #   kbdrill rec [сек]  записать голос с микрофона и сразу сохранить
@@ -126,7 +125,6 @@
         # Запись НЕ удаляется после расшифровки: whisper слышит не всё, и
         # переслушать свой же ответ бывает важнее расшифровки. Путь печатается.
         kbdrill() {
-          local script="$KB_HOME/knowledge-base/_tools/review_drill.py"
           case "''${1:-pick}" in
             rec)
               local secs="''${2:-60}"
@@ -135,11 +133,11 @@
               echo "говори — ''${secs} секунд"
               ffmpeg -hide_banner -loglevel error -f avfoundation -i ":0" \
                 -t "$secs" -y "$f" </dev/null || return 1
-              python3 "$script" save "$f"
+              dvk-drill save "$f" || { echo "Сохранена запись: $f" >&2; return 1; }
               echo "запись: $f"
               ;;
             *)
-              python3 "$script" "$@"
+              dvk-drill "$@"
               ;;
           esac
         }

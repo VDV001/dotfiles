@@ -55,8 +55,10 @@ let
                 automatic = true;
                 interval = {
                   Weekday = 7;
+                  Hour = 4;
+                  Minute = 15;
                 };
-                options = "--delete-older-than 14d";
+                options = "--delete-older-than 7d";
               };
               settings.experimental-features = [
                 "nix-command"

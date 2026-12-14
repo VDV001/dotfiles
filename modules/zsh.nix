@@ -33,8 +33,9 @@
         };
 
         shellAliases = {
+          clast = "codex resume --last";
           edit = "sudo -e";
-          streak = "python3 $HOME/claude-cowork/streak/streak.py";
+          streak = "dvk-streak";
           # По умолчанию telegram OFF: пустой TELEGRAM_BOT_TOKEN= -> telegram-MCP сразу exit(1),
           # не поднимает getUpdates-поллер, не воюет за единственный слот. token-enhancer и пр. работают.
           claude = "TELEGRAM_BOT_TOKEN= command claude";
@@ -75,14 +76,6 @@
           ];
         };
 
-        # Streak: тихий нудж ежедневной практики при открытии терминала.
-        # Печатает «🔥 серия N · сегодня: <тема> - ещё не сделано» только если сегодня
-        # не отмечено. Молчит после `streak done`. Всегда на виду без отдельного приложения.
-        initContent = ''
-          if [ -f "$HOME/claude-cowork/streak/streak.py" ]; then
-            /usr/bin/python3 "$HOME/claude-cowork/streak/streak.py" --nudge 2>/dev/null
-          fi
-        '';
       };
     };
 }
