@@ -126,7 +126,7 @@ func articles(raw []byte) ([]article, error) {
 	}
 	for _, row := range rows {
 		u, err := url.Parse(strings.TrimSpace(row.URL))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 			return nil, badData
 		}
 	}
@@ -226,27 +226,42 @@ func (im importer) process() error {
 	if err != nil {
 		return err
 	}
-	var batches []batch
+	var failures []error
+	found := false
 	for _, entry := range paths {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(im.inbox, entry.Name()))
-		if err != nil {
-			return err
+		found = true
+		if err := im.processFile(entry.Name()); err != nil {
+			failures = append(failures, err)
 		}
-		rows, err := articles(raw)
-		if err != nil {
-			return err
-		}
-		batches = append(batches, batch{entry.Name(), sha256.Sum256(raw), rows})
 	}
-	if len(batches) == 0 {
+	if !found {
 		fmt.Fprintln(im.out, "Локальная очередь пуста.")
-		return nil
 	}
-	// Do not pass --processed. The engine may silently skip files even on exit 0.
-	stdout, stderr, err := im.run(3*time.Minute, false, im.engine, "inbox", "--catalog", im.catalog, "--inbox", im.inbox)
+	return errors.Join(failures...)
+}
+
+// Isolate each immutable snapshot: kbengine may skip a file or a row with exit 0.
+func (im importer) processFile(name string) error {
+	raw, err := os.ReadFile(filepath.Join(im.inbox, name))
+	if err != nil {
+		return err
+	}
+	rows, err := articles(raw)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "dvk-inbox-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
+		return err
+	}
+	stdout, stderr, err := im.run(3*time.Minute, false, im.engine, "inbox", "--catalog", im.catalog, "--inbox", dir)
 	if err != nil {
 		return err
 	}
@@ -257,10 +272,8 @@ func (im importer) process() error {
 	if err != nil {
 		return err
 	}
-	for _, b := range batches {
-		if err := im.archive(b, urls); err != nil {
-			return err
-		}
+	if err := im.archive(batch{name, sha256.Sum256(raw), rows}, urls); err != nil {
+		return err
 	}
 	fmt.Fprintln(im.out, strings.TrimSpace(string(stdout)))
 	return nil

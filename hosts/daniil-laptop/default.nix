@@ -69,7 +69,7 @@
         poppler-utils # pdftotext/pdftoppm/pdfinfo — чтение и рендер PDF (резюме, доки)
         # /watch skill: yt-dlp + bgutil PO-token плагин В ОДНОМ python-env, чтобы yt-dlp грузил плагин
         # (иначе YouTube отдаёт 403 без PO-token). Пакет bgutil бандлит и node-сервер (script-режим).
-        # Проверено 2026-07-03: генерит токен + качает YouTube + ffmpeg режет кадры. Пара к ffmpeg + whisper-cpp.
+        # Проверено 2026-07-03: генерит токен + качает YouTube + ffmpeg режет кадры. Пара к ffmpeg + whisper.cpp.
         # ⚠️ Взято из pkgs-master, а не из pkgs, и это временно. На 22.08.2026 канал
         # nixpkgs-unstable стоит на 391b592 (20.08 07:12 UTC) и отстаёт от master на
         # 464 коммита, а починка curl-cffi приехала в master позже: PR #554482
@@ -130,7 +130,7 @@
 
         brews = [
           "ollama"
-          "whisper-cpp" # расшифровка голосовых Telegram (whisper-cli + Metal). Объявлено,
+          "whisper.cpp" # расшифровка голосовых Telegram (whisper-cli + Metal). Объявлено,
           # чтобы cleanup=zap не сносил при ребилде. Модель: ~/models/whisper/ggml-small.bin (загружается отдельно).
         ];
 

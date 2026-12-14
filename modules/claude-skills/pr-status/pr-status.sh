@@ -122,7 +122,7 @@ case "${1:-}" in
            elif ($r | has("exitCode")) then $r.exitCode == 0
            else .hook_event_name == "PostToolUse" and $r.interrupted == false and
                 ($r.stdout | type) == "string" and $r.stderr == "" end))
-      elif ($r | type) == "string" then ($r | test("^Exit code: 0(\\n|$)"))
+      elif ($r | type) == "string" then ($r | test("^(Exit code: 0|Process exited with code 0)(\\n|$)"))
       else false end' <<<"$input" >/dev/null || exit 0
     cmd="$(jq -er '.tool_input.command // .tool_input.cmd // empty' <<<"$input")" || exit 0
     cwd="$(jq -er '.cwd // empty' <<<"$input")" || exit 0
@@ -140,6 +140,7 @@ case "${1:-}" in
     esac
     push_pattern='^git +(-C +([^ ]+) +)?push( |$)'
     pr_pattern='^gh +pr +(create|ready|merge)( |$)'
+    pr=""
     if [[ $cmd =~ $push_pattern ]]; then
       dir=${BASH_REMATCH[2]:-}
       if [[ -n $dir ]]; then cd -- "${dir/#\~/$HOME}" || exit 0; fi
@@ -149,12 +150,23 @@ case "${1:-}" in
       event="git push"
     elif [[ $cmd =~ $pr_pattern ]]; then
       event="gh pr ${BASH_REMATCH[1]}"
+      # Never infer a different repository or PR for an explicit target.
+      repo_flag='(^|[[:space:]])(-R|--repo)'
+      [[ $cmd =~ $repo_flag ]] && exit 0
+      if [[ $event != "gh pr create" ]]; then
+        target_pattern='^gh +pr +(ready|merge) +([1-9][0-9]*)( |$)'
+        if [[ $cmd =~ $target_pattern ]]; then
+          pr=${BASH_REMATCH[2]}
+        elif [[ $cmd != "$event" ]]; then
+          exit 0
+        fi
+      fi
     else
       exit 0
     fi
     repo="$(current_repo)" || exit 0; [ -n "$repo" ] || exit 0
     if [[ $event == "git push" && $cmd != *--no-verify* && $post == 1 ]]; then ci_passed >/dev/null 2>&1 || true; fi
-    pr="$(gh pr view --json number --jq .number 2>/dev/null)" || exit 0
+    if [[ -z $pr ]]; then pr="$(gh pr view --json number --jq .number 2>/dev/null)" || exit 0; fi
     out="$(EVENT="хук: $event" one "$repo" "$pr" 2>/dev/null)" || exit 0
     hint=""
     [[ $event == "gh pr create" ]] && hint=$'\n\nPR только что открыт: проведи /code-review по REVIEW.md репозитория (и /security-review для высокого риска), затем запиши итог: ~/.claude/pr-status/pr-status.sh review ok|issues "итог" --body-file <файл с находками>.'

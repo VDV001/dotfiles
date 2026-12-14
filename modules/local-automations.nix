@@ -38,6 +38,7 @@
     {
       home.activation.preserveLegacyAgents =
         lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "linkGeneration" ] ''
+          run mkdir -p "${root}/digest/out/logs" "${root}/knowledge-base/_tools/logs"
           if [[ ! -v DRY_RUN ]]; then
             source ${../scripts/local-automations/legacy-agents.sh}
             dvk_prepare_agents ${lib.escapeShellArgs (builtins.attrNames jobs)}

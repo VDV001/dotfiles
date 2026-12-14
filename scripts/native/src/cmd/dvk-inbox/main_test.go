@@ -34,7 +34,7 @@ func fixture(t *testing.T) (importer, *bytes.Buffer, *bytes.Buffer) {
 	}
 	write(t, im.catalog, catalog)
 	im.run = func(d time.Duration, remote bool, program string, args ...string) ([]byte, []byte, error) {
-		if remote || d != 180*time.Second || program != im.engine || !slices.Equal(args, []string{"inbox", "--catalog", im.catalog, "--inbox", im.inbox}) {
+		if remote || d != 180*time.Second || program != im.engine || len(args) != 5 || !slices.Equal(args[:4], []string{"inbox", "--catalog", im.catalog, "--inbox"}) || args[4] == im.inbox {
 			t.Fatalf("unexpected command %q %v", program, args)
 		}
 		return []byte("  OK\n"), nil, nil
@@ -177,5 +177,22 @@ func TestArchiveRequiresExactCatalogURL(t *testing.T) {
 				t.Fatal("archived a different URL")
 			}
 		})
+	}
+}
+
+func TestBadFileDoesNotBlockOtherImports(t *testing.T) {
+	im, _, _ := fixture(t)
+	write(t, filepath.Join(im.inbox, "bad.json"), `{"url":"https://user@example.org/"}`)
+	write(t, filepath.Join(im.inbox, "valid.json"), link)
+	im.run = func(_ time.Duration, _ bool, _ string, args ...string) ([]byte, []byte, error) {
+		entries, err := os.ReadDir(args[len(args)-1])
+		if err != nil || len(entries) != 1 || entries[0].Name() != "valid.json" {
+			t.Fatal("expected only the validated file", entries, err)
+		}
+		return nil, nil, nil
+	}
+	status, err := im.importQueue(false)
+	if status != 1 || err == nil || !exists(filepath.Join(im.inbox, "bad.json")) || !exists(filepath.Join(im.processed, "valid.json")) {
+		t.Fatal("incorrect partial import", status, err)
 	}
 }

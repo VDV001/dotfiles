@@ -10,9 +10,11 @@ set -eu
 case "$*" in
  'repo view '*) echo fixture/repo ;;
  'pr view --json number '*) echo 1 ;;
+ 'pr view 42 '*) echo 'Target title' ;;
  'pr view 1 '*) echo 'Fixture title' ;;
- 'api repos/fixture/repo/pulls/1') echo '{"head":{"sha":"abcdef0123456789"},"base":{"ref":"main"},"state":"open","body":""}' ;;
+ 'api repos/fixture/repo/pulls/42'|'api repos/fixture/repo/pulls/1') echo '{"head":{"sha":"abcdef0123456789"},"base":{"ref":"main"},"state":"open","body":""}' ;;
  'api repos/fixture/repo/commits/abcdef0123456789/status '*) echo '[]' ;;
+ 'api -X POST repos/fixture/repo/issues/42/comments '*) echo target42 >> "$POST_BODY" ;;
  'api -X POST repos/fixture/repo/issues/1/comments '*) printf '%s\n' "$6" >> "$POST_BODY" ;;
  'api repos/fixture/repo/'*) ;;
  *) exit 99 ;;
@@ -38,3 +40,5 @@ hook 'gh pr create --title PRIVATE_MARKER' '{"stdout":"created","stderr":"","int
 grep -q 'хук: gh pr create' "$POST_BODY"
 if grep -q PRIVATE_MARKER "$POST_BODY"; then exit 1; fi
 echo 'OK PR hook'
+hook 'gh pr merge 42 --squash' '"Process exited with code 0"'
+grep -q '^target42$' "$POST_BODY"
